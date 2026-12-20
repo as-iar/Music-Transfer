@@ -15,6 +15,8 @@ data class Track(
     val id: String, val title: String, val artists: String, val album: String, val seconds: Int,
     /** No longer in the playlist on YouTube Music, kept here so nothing is ever lost. */
     val removed: Boolean = false,
+    /** Cover image URL, blank if there is none. */
+    val art: String = "",
 )
 
 data class Playlist(
@@ -69,8 +71,13 @@ object YtParse {
             val id = row.optJSONObject("playlistItemData")?.optString("videoId")?.ifBlank { null }
                 ?: find(row, "videoId").firstOrNull()?.toString()
                 ?: "$title|$artists" // greyed-out songs have no video id
-            Track(id, title, artists, album, seconds(time))
+            Track(id, title, artists, album, seconds(time), art = art(row))
         }
+
+    /** Largest cover offered; Google's resizable ones are asked for at 320px. */
+    private fun art(row: JSONObject): String = find(row.optJSONObject("thumbnail"), "thumbnails")
+        .flatMap { (it as JSONArray).objects() }.maxByOrNull { it.optInt("width") }?.optString("url").orEmpty()
+        .replace(Regex("=w\\d+-h\\d+"), "=w320-h320")
 
     fun seconds(t: String): Int = t.split(":").fold(0) { acc, p -> acc * 60 + (p.trim().toIntOrNull() ?: return 0) }
 

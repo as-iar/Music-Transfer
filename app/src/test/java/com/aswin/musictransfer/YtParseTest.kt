@@ -21,6 +21,14 @@ class YtParseTest {
         assertFalse(YtParse.isOwn(json("p1")))
     }
 
+    @Test fun coverArt() {
+        val row = """{"musicResponsiveListItemRenderer":{"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Song"}]}}}],
+            "thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://lh3.googleusercontent.com/a=w60-h60-l90-rj","width":60},
+            {"url":"https://lh3.googleusercontent.com/a=w120-h120-l90-rj","width":120}]}}}}}"""
+        val t = YtParse.tracks(JSONObject("""{"musicPlaylistShelfRenderer":{"contents":[$row]}}"""))
+        assertEquals("https://lh3.googleusercontent.com/a=w320-h320-l90-rj", t.single().art)
+    }
+
     @Test fun libraryGrid() {
         fun item(id: String) = """{"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"$id"}]},"navigationEndpoint":{"browseEndpoint":{"browseId":"$id"}}}}"""
         val root = JSONObject("""{"gridRenderer":{"items":[${listOf("VLLM", "VLSE", "VLPLmine", "MPREalbum").joinToString(",") { item(it) }}],

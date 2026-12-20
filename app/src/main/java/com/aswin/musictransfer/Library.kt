@@ -91,7 +91,7 @@ object Library {
         JSONObject().put("id", p.id).put("title", p.title).put("subtitle", p.subtitle).put("own", p.own).put("removed", p.removed)
             .put("tracks", JSONArray(p.tracks.map { t ->
                 JSONObject().put("id", t.id).put("title", t.title).put("artists", t.artists).put("album", t.album)
-                    .put("seconds", t.seconds).put("removed", t.removed)
+                    .put("seconds", t.seconds).put("removed", t.removed).put("art", t.art)
             }))
     })).toString()
 
@@ -101,7 +101,7 @@ object Library {
         return State(o.getJSONArray("playlists").objs().map { p ->
             Playlist(p.getString("id"), p.getString("title"), p.getString("subtitle"), p.getBoolean("own"),
                 p.getJSONArray("tracks").objs().map { t ->
-                    Track(t.getString("id"), t.getString("title"), t.getString("artists"), t.getString("album"), t.getInt("seconds"), t.getBoolean("removed"))
+                    Track(t.getString("id"), t.getString("title"), t.getString("artists"), t.getString("album"), t.getInt("seconds"), t.getBoolean("removed"), t.optString("art"))
                 }, p.getBoolean("removed"))
         }, o.getLong("syncedAt"))
     }
