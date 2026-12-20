@@ -15,6 +15,13 @@ android {
         versionCode = 1
         versionName = "0.1"
     }
+    buildTypes {
+        release {
+            // Release, not debug: a debuggable app lets anyone with adb read the login cookies.
+            // Same key as the first install, so updates go over it.
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

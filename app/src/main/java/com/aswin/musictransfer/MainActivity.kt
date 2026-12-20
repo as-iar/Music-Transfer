@@ -4,7 +4,7 @@ import android.annotation.SuppressLint
 import android.os.Build
 import android.os.Bundle
 import android.text.format.DateUtils
-import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
@@ -35,6 +35,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (Library.signedIn()) Library.dropGoogleCookies()
         setContent {
             val dark = isSystemInDarkTheme()
             val colors = when {
@@ -68,13 +69,13 @@ private fun Root() {
         when {
             login -> Login(m) { login = false; signedIn = true; Library.syncNow(ctx) }
             open != null -> Tracks(open, m)
-            else -> Home(state, signedIn, m, { login = true }, { openId = it })
+            else -> Home(state, signedIn, m, { login = true }, { Library.signOut(ctx) { signedIn = false } }, { openId = it })
         }
     }
 }
 
 @Composable
-private fun Home(state: State, signedIn: Boolean, modifier: Modifier, signIn: () -> Unit, open: (String) -> Unit) {
+private fun Home(state: State, signedIn: Boolean, modifier: Modifier, signIn: () -> Unit, signOut: () -> Unit, open: (String) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
@@ -102,6 +103,7 @@ private fun Home(state: State, signedIn: Boolean, modifier: Modifier, signIn: ()
                     if (!signedIn || state.error?.startsWith("Signed out") == true) Button(signIn) { Text("Sign in") }
                     else Button({ Library.syncNow(ctx) }, enabled = state.progress == null) { Text("Sync now") }
                     if (state.playlists.isNotEmpty()) OutlinedButton({ export.launch("music-library.csv") }) { Text("Export CSV") }
+                    if (signedIn) TextButton(signOut, enabled = state.progress == null) { Text("Sign out") }
                 }
             }
         }
@@ -140,11 +142,19 @@ private fun Login(modifier: Modifier, done: () -> Unit) {
             settings.userAgentString = settings.userAgentString.replace("; wv", "")
             var finished = false
             webViewClient = object : WebViewClient() {
+                // This window is for signing in to Google and nothing else
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    val host = request.url.host.orEmpty()
+                    return request.url.scheme != "https" ||
+                        listOf("google.com", "google.co.in", "youtube.com").none { host == it || host.endsWith(".$it") }
+                }
+
                 override fun onPageFinished(view: WebView, url: String) {
                     if (!finished && url.startsWith(YTM) && Library.signedIn()) {
                         finished = true
-                        CookieManager.getInstance().flush()
-                        done()
+                        view.stopLoading()
+                        view.clearCache(true)
+                        Library.dropGoogleCookies(done)
                     }
                 }
             }

@@ -5,6 +5,7 @@ import android.content.Context
 import android.util.AtomicFile
 import android.util.Log
 import android.webkit.CookieManager
+import android.webkit.WebStorage
 import androidx.work.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -49,6 +50,30 @@ object Library {
     }
 
     fun signedIn() = CookieManager.getInstance().getCookie(YTM)?.let { YtClient.cookieValue(it, "SAPISID") } != null
+
+    /**
+     * Signing in also leaves cookies for the whole Google account (Gmail, Drive...).
+     * Keep only YouTube's, so the rest isn't sitting in this app. Main thread only.
+     */
+    fun dropGoogleCookies(done: () -> Unit = {}) {
+        val jar = CookieManager.getInstance()
+        if (jar.getCookie("https://accounts.google.com") == null && jar.getCookie("https://www.google.com") == null) return done()
+        val keep = jar.getCookie(YTM)?.split(";")?.map { it.trim() }.orEmpty()
+        jar.removeAllCookies {
+            keep.filter { "=" in it && !it.startsWith("__Host-") }.forEach {
+                jar.setCookie(YTM, "$it; Domain=.youtube.com; Path=/; Secure; HttpOnly; Max-Age=31536000")
+            }
+            jar.flush()
+            WebStorage.getInstance().deleteAllData()
+            done()
+        }
+    }
+
+    fun signOut(c: Context, done: () -> Unit) {
+        WorkManager.getInstance(c).cancelUniqueWork("now")
+        WebStorage.getInstance().deleteAllData()
+        CookieManager.getInstance().run { removeAllCookies { flush(); done() } }
+    }
 
     fun syncNow(c: Context) {
         WorkManager.getInstance(c).enqueueUniqueWork("now", ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<SyncWorker>().build())
