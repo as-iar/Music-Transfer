@@ -52,17 +52,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.floor
 
-private val Display = FontFamily(Font(R.font.archivo_black))
+internal val Display = FontFamily(Font(R.font.archivo_black))
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        spotifyReturn(intent)
         if (Library.signedIn()) {
             Library.dropGoogleCookies()
             // Libraries saved before covers existed need one sync to pick them up
@@ -78,6 +80,16 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colors) { Surface(Modifier.fillMaxSize()) { Root() } }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        spotifyReturn(intent)
+    }
+
+    private fun spotifyReturn(i: Intent?) {
+        val uri = i?.data?.takeIf { it.scheme == "aswin-music-transfer" } ?: return
+        lifecycleScope.launch(Dispatchers.IO) { Spotify.finishSignIn(uri) }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -86,7 +98,7 @@ private fun Root() {
     val ctx = LocalContext.current
     val state by Library.state.collectAsState()
     var signedIn by remember { mutableStateOf(Library.signedIn()) }
-    var screen by rememberSaveable { mutableStateOf("home") } // "home", "login" or a playlist id
+    var screen by rememberSaveable { mutableStateOf("home") } // "home", "login", "spotify" or a playlist id
     val homeScroll = rememberLazyListState()
     BackHandler(screen != "home") { screen = "home" }
 
@@ -100,6 +112,9 @@ private fun Root() {
             s == "login" -> Scaffold(topBar = {
                 TopAppBar(title = { Text("Sign in") }, navigationIcon = { Back { screen = "home" } })
             }) { pad -> Login(Modifier.padding(pad).fillMaxSize()) { screen = "home"; signedIn = true; Library.syncNow(ctx) } }
+            s == "spotify" -> Scaffold(topBar = {
+                TopAppBar(title = { Text("Spotify") }, navigationIcon = { Back { screen = "home" } })
+            }) { pad -> SpotifyScreen(state, Modifier.padding(pad).fillMaxSize()) }
             p != null -> Tracks(p) { screen = "home" }
             else -> Home(state, signedIn, homeScroll, { screen = "login" }, { Library.signOut(ctx) { signedIn = false } }, { screen = it })
         }
@@ -114,6 +129,7 @@ private fun Home(state: State, signedIn: Boolean, scroll: LazyListState, signIn:
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val syncing = state.progress != null
+    val spotify by Spotify.state.collectAsState()
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null) scope.launch {
             val ok = withContext(Dispatchers.IO) {
@@ -134,7 +150,7 @@ private fun Home(state: State, signedIn: Boolean, scroll: LazyListState, signIn:
                 ) { Text(if (needsLogin) "Sign in to YouTube Music" else if (syncing) "Syncing" else "Sync now", fontSize = 16.sp) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Service("YT Music", Color(0xFFFF0033), if (signedIn) "Connected" else "Signed out", signedIn, Modifier.weight(1f))
-                    Service("Spotify", Color(0xFF1DB954), "Not added yet", false, Modifier.weight(1f))
+                    Service("Spotify", Color(0xFF1DB954), if (spotify.name != null) "Connected" else "Tap to connect", spotify.name != null, Modifier.weight(1f)) { open("spotify") }
                     Service("Apple Music", Color(0xFFFA2D48), "Not added yet", false, Modifier.weight(1f))
                 }
             }
@@ -170,9 +186,10 @@ private fun describe(p: Playlist): String {
 }
 
 @Composable
-private fun Service(name: String, color: Color, status: String, on: Boolean, modifier: Modifier) {
+private fun Service(name: String, color: Color, status: String, on: Boolean, modifier: Modifier, tap: (() -> Unit)? = null) {
     Column(
-        modifier.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(12.dp),
+        modifier.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickable(enabled = tap != null) { tap?.invoke() }.padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(Modifier.size(12.dp).alpha(if (on) 1f else .45f).background(color, CircleShape))

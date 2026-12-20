@@ -28,6 +28,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Library.open(this)
+        Spotify.open(this)
         val net = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         WorkManager.getInstance(this).enqueueUniquePeriodicWork("daily", ExistingPeriodicWorkPolicy.KEEP,
             PeriodicWorkRequestBuilder<SyncWorker>(1, TimeUnit.DAYS).setConstraints(net).setInitialDelay(1, TimeUnit.DAYS).build())
@@ -75,8 +76,10 @@ object Library {
         CookieManager.getInstance().run { removeAllCookies { flush(); done() } }
     }
 
-    fun syncNow(c: Context) {
-        WorkManager.getInstance(c).enqueueUniqueWork("now", ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<SyncWorker>().build())
+    /** [copyOnly] skips reading YouTube Music and goes straight to Spotify. */
+    fun syncNow(c: Context, copyOnly: Boolean = false) {
+        WorkManager.getInstance(c).enqueueUniqueWork("now", ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<SyncWorker>()
+            .setInputData(workDataOf("copyOnly" to copyOnly)).build())
     }
 
     @Synchronized
@@ -116,7 +119,24 @@ object Library {
 
 class SyncWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        if (!Library.signedIn()) return@withContext Result.success()
+        val copyOnly = inputData.getBoolean("copyOnly", false)
+        val read = if (copyOnly || !Library.signedIn()) Result.success() else readYouTube()
+        if (read == Result.success() && (if (copyOnly) Spotify.connected else Spotify.auto)) copyToSpotify(copyOnly) else read
+    }
+
+    private suspend fun copyToSpotify(byHand: Boolean): Result {
+        fun show(s: String?) { Library.state.value = Library.state.value.copy(progress = s) }
+        return try {
+            show("Connecting to Spotify")
+            Spotify.copy(Library.state.value.playlists, byHand, ::show)
+            Result.success()
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            Log.w("MusicTransfer", "spotify copy failed", e)
+            Result.failure()
+        } finally { show(null) }
+    }
+
+    private suspend fun readYouTube(): Result = withContext(Dispatchers.IO) {
         fun show(s: String?) { Library.state.value = Library.state.value.copy(progress = s, error = null) }
         val jar = CookieManager.getInstance()
         try {
