@@ -23,7 +23,10 @@ import java.security.SecureRandom
 data class SpotifyState(
     val name: String? = null,
     val matched: Int = 0,
+    /** On YouTube Music but not Spotify. */
     val missing: List<Track> = emptyList(),
+    /** On Spotify but not YouTube Music. */
+    val lost: List<Track> = emptyList(),
     val error: String? = null,
 )
 
@@ -39,12 +42,7 @@ object Spotify {
     private var access: String? = null
     private var accessUntil = 0L
 
-    /** YouTube id to Spotify URI, "" meaning looked for and not found. */
-    private val matches = HashMap<String, String>()
-    /** YouTube playlist id to Spotify playlist id. */
-    private val lists = HashMap<String, String>()
-    /** What was already copied per list, so a song you delete on Spotify is not put back. */
-    private val sent = HashMap<String, MutableSet<String>>()
+    private val mem = Memory()
 
     val clientId get() = prefs.getString("client", "").orEmpty()
     val connected get() = prefs.contains("refresh")
@@ -56,9 +54,12 @@ object Spotify {
         file = AtomicFile(File(c.filesDir, "spotify.json"))
         if (file.baseFile.exists()) runCatching {
             val o = JSONObject(String(file.readFully()))
-            o.getJSONObject("matches").let { m -> m.keys().forEach { matches[it] = m.getString(it) } }
-            o.getJSONObject("lists").let { m -> m.keys().forEach { lists[it] = m.getString(it) } }
-            o.getJSONObject("sent").let { m -> m.keys().forEach { k -> val a = m.getJSONArray(k); sent[k] = (0 until a.length()).map(a::getString).toMutableSet() } }
+            o.getJSONObject("matches").let { m -> m.keys().forEach { mem.matches[it] = m.getString(it) } }
+            o.getJSONObject("lists").let { m -> m.keys().forEach { mem.lists[it] = m.getString(it) } }
+            o.getJSONObject("sent").let { m -> m.keys().forEach { k -> val a = m.getJSONArray(k); mem.seen[k] = (0 until a.length()).map(a::getString).toMutableSet() } }
+            o.optJSONObject("back")?.let { m -> m.keys().forEach { mem.back[it] = m.getString(it) } }
+            o.optJSONObject("snapshots")?.let { m -> m.keys().forEach { mem.snapshots[it] = m.getString(it) } }
+            o.optJSONArray("lost").objs().forEach { t -> mem.lost[t.getString("id")] = Track(t.getString("id"), t.getString("title"), t.getString("artists"), "", 0) }
         }
         refreshState(null)
     }
@@ -67,15 +68,17 @@ object Spotify {
         val songs = Library.state.value.playlists.filter { !it.removed }.flatMap { p -> p.tracks.filter { !it.removed } }.distinctBy { it.id }
         state.value = SpotifyState(
             if (connected) prefs.getString("name", "Spotify") else null,
-            songs.count { !matches[it.id].isNullOrEmpty() }, songs.filter { matches[it.id] == "" }, error,
+            songs.count { !mem.matches[it.id].isNullOrEmpty() }, songs.filter { mem.matches[it.id] == "" }, mem.lost.values.toList(), error,
         )
     }
 
     private fun save() {
         val out = file.startWrite()
         try {
-            out.write(JSONObject().put("matches", JSONObject(matches as Map<*, *>)).put("lists", JSONObject(lists as Map<*, *>))
-                .put("sent", JSONObject(sent.mapValues { JSONArray(it.value) })).toString().toByteArray())
+            out.write(JSONObject().put("matches", JSONObject(mem.matches as Map<*, *>)).put("lists", JSONObject(mem.lists as Map<*, *>))
+                .put("sent", JSONObject(mem.seen.mapValues { JSONArray(it.value) }))
+                .put("back", JSONObject(mem.back as Map<*, *>)).put("snapshots", JSONObject(mem.snapshots as Map<*, *>))
+                .put("lost", JSONArray(mem.lost.values.map { JSONObject().put("id", it.id).put("title", it.title).put("artists", it.artists) })).toString().toByteArray())
             file.finishWrite(out)
         } catch (e: Exception) { file.failWrite(out); throw e }
     }
@@ -131,6 +134,7 @@ object Spotify {
 
     // ---- http ----
 
+    private class ApiError(val code: Int, message: String) : IOException(message)
     private class Reply(val code: Int, val json: JSONObject?, val retryAfter: Long?)
 
     private fun http(method: String, url: String, body: ByteArray?, headers: Map<String, String>): Reply {
@@ -169,89 +173,67 @@ object Spotify {
                         (r.retryAfter?.let { " in about ${(it / 60).coerceAtLeast(1)} min." } ?: " later."))
                     delay(wait * 1000)
                 }
-                else -> throw IOException(explain(r))
+                else -> throw ApiError(r.code, explain(r))
             }
         }
     }
 
     private fun JSONArray?.objs() = this?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }.orEmpty()
 
-    // ---- copying ----
+    // ---- syncing ----
 
-    private suspend fun search(t: Track): String {
-        for (q in Match.queries(t)) {
-            val found = api("GET", "/search?type=track&limit=10&q=${enc(q)}").optJSONObject("tracks")?.optJSONArray("items").objs().map { c ->
-                Candidate(c.getString("uri"), c.getString("name"), c.optJSONArray("artists").objs().map { it.optString("name") }, c.optInt("duration_ms") / 1000)
-            }
-            delay(100)
-            Match.best(t, found)?.let { return it.uri }
-        }
-        return ""
+    private fun track(o: JSONObject?): Track? = o?.takeIf { it.optString("type") == "track" && !it.optBoolean("is_local") && it.optString("uri").startsWith("spotify:track:") }
+        ?.let { Track(it.getString("uri"), it.getString("name"), it.optJSONArray("artists").objs().joinToString(" & ") { a -> a.optString("name") }, "", it.optInt("duration_ms") / 1000) }
+
+    private suspend fun pages(path: String): List<JSONObject> {
+        val out = mutableListOf<JSONObject>()
+        var offset = 0
+        do {
+            val page = api("GET", "$path?limit=50&offset=$offset")
+            out += page.optJSONArray("items").objs()
+            offset += 50
+        } while (offset < page.optInt("total"))
+        return out
     }
 
-    /** Adds only; nothing on Spotify is ever removed. [byHand] also retries songs that were not found before. */
-    suspend fun copy(playlists: List<Playlist>, byHand: Boolean, progress: (String) -> Unit) {
+    private object Remote : SpotifySide {
+        override suspend fun lists(): List<SpList> {
+            val me = api("GET", "/me").getString("id")
+            return pages("/me/playlists").map {
+                SpList(it.getString("id"), it.optString("name").ifBlank { "Untitled" }, it.optString("snapshot_id"),
+                    it.optJSONObject("owner")?.optString("id") == me)
+            }
+        }
+        override suspend fun liked() = pages("/me/tracks").mapNotNull { track(it.optJSONObject("track") ?: it.optJSONObject("item")) }
+        override suspend fun songs(list: String) = try {
+            pages("/playlists/$list/items").mapNotNull { track(it.optJSONObject("item") ?: it.optJSONObject("track")) }
+        } catch (e: ApiError) {
+            if (e.code == 404 || e.code == 403) null else throw e // Spotify's own mixes are closed to apps
+        }
+        override suspend fun search(q: String) = api("GET", "/search?type=track&limit=10&q=${enc(q)}").optJSONObject("tracks")?.optJSONArray("items").objs().map { c ->
+            Candidate(c.getString("uri"), c.getString("name"), c.optJSONArray("artists").objs().map { it.optString("name") }, c.optInt("duration_ms") / 1000)
+        }.also { delay(100) }
+        override suspend fun like(uris: List<String>) { api("PUT", "/me/library?uris=${enc(uris.joinToString(","))}") }
+        override suspend fun create(title: String): String = api("POST", "/me/playlists", JSONObject().put("name", title).put("public", false)
+            .put("description", "Copied from YouTube Music")).getString("id")
+        override suspend fun add(list: String, uris: List<String>) { api("POST", "/playlists/$list/items", JSONObject().put("uris", JSONArray(uris))) }
+    }
+
+    /** Returns true if anything was added to YouTube Music. [yt] is null when that is signed out. */
+    suspend fun sync(playlists: List<Playlist>, byHand: Boolean, yt: YtClient?, progress: (String) -> Unit): Boolean {
         if (byHand) prefs.edit().putBoolean("auto", true).commit()
         refreshState(null)
         try {
-            val live = playlists.filter { !it.removed }
-            val songs = live.flatMap { p -> p.tracks.filter { !it.removed } }.distinctBy { it.id }
-            val todo = songs.filter { matches[it.id].let { m -> m == null || (byHand && m == "") } }
-            todo.forEachIndexed { i, t ->
-                progress("Finding ${i + 1} of ${todo.size} on Spotify")
-                matches[t.id] = search(t)
-                if (i % 20 == 19) save()
-            }
-            save()
-            Log.i("MusicTransfer", "spotify: ${songs.count { !matches[it.id].isNullOrEmpty() }} of ${songs.size} matched")
-
-            val mine = HashSet<String>()
-            var offset = 0
-            do {
-                val page = api("GET", "/me/playlists?limit=50&offset=$offset")
-                mine += page.optJSONArray("items").objs().map { it.getString("id") }
-                offset += 50
-            } while (offset < page.optInt("total"))
-
-            for ((n, p) in live.withIndex()) {
-                progress("Copying ${p.title}")
-                val done = sent.getOrPut(p.id) { mutableSetOf() }
-                val uris = p.tracks.filter { !it.removed }.mapNotNull { matches[it.id]?.ifEmpty { null } }.distinct()
-                if (p.id == "VLLM") {
-                    // Oldest first, so the newest like ends up on top as it does on YouTube Music
-                    for (part in uris.filter { it !in done }.reversed().chunked(40)) {
-                        api("PUT", "/me/library?uris=${enc(part.joinToString(","))}")
-                        done += part; save()
-                    }
-                } else {
-                    var target = lists[p.id]
-                    if (target != null && target !in mine) {
-                        if (!byHand) continue // deleted on Spotify: leave it deleted unless asked
-                        target = null; done.clear()
-                    }
-                    if (uris.none { it !in done }) continue
-                    if (target == null) {
-                        target = api("POST", "/me/playlists", JSONObject().put("name", p.title).put("public", false)
-                            .put("description", "Copied from YouTube Music")).getString("id")
-                        lists[p.id] = target; save()
-                    } else {
-                        // A copy cut off halfway may have added songs we did not record
-                        var at = 0
-                        do {
-                            val page = api("GET", "/playlists/$target/items?limit=50&offset=$at")
-                            page.optJSONArray("items").objs().forEach { row -> (row.optJSONObject("item") ?: row.optJSONObject("track"))?.optString("uri")?.let { done += it } }
-                            at += 50
-                        } while (at < page.optInt("total"))
-                    }
-                    for (part in uris.filter { it !in done }.chunked(100)) {
-                        api("POST", "/playlists/$target/items", JSONObject().put("uris", JSONArray(part)))
-                        done += part; save()
-                    }
-                }
-                Log.i("MusicTransfer", "spotify: list ${n + 1} has ${uris.size} copied")
-            }
-            save()
-            refreshState(null)
+            val side = yt?.let { c -> object : YouTubeSide {
+                override suspend fun search(q: String) = c.search(q).also { delay(250) }
+                override suspend fun like(id: String) { c.like(id); delay(400) }
+                override suspend fun create(title: String) = c.create(title)
+                override suspend fun add(list: String, ids: List<String>) = c.add(list, ids)
+            } }
+            val engine = Engine(Remote, side, mem, ::save, progress)
+            engine.run(playlists, byHand)
+            refreshState(engine.notes.joinToString("\n").ifBlank { null })
+            return engine.wroteYouTube
         } catch (e: Exception) {
             runCatching { save() }
             refreshState(if (e is kotlin.coroutines.cancellation.CancellationException) null else e.message ?: e.javaClass.simpleName)

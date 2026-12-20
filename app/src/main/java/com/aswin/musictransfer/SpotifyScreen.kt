@@ -57,18 +57,28 @@ fun SpotifyScreen(library: State, modifier: Modifier) {
                 Text(library.progress ?: if (s.matched > 0) "${s.matched} songs found on Spotify" else "Connected", color = muted)
             }
             item {
-                Button({ Library.syncNow(ctx, copyOnly = true) }, Modifier.fillMaxWidth().height(56.dp), enabled = !busy && library.playlists.isNotEmpty()) {
-                    Text(if (busy) "Working" else "Copy my library to Spotify", fontSize = 16.sp)
+                Button({ Library.syncNow(ctx, spotify = true) }, Modifier.fillMaxWidth().height(56.dp), enabled = !busy) {
+                    Text(if (busy) "Working" else "Sync both ways", fontSize = 16.sp)
                 }
-                Text("Adds your liked songs and playlists. Nothing on Spotify is removed. After this, new songs are copied daily.",
+                Text("Liked songs and playlists go from YouTube Music to Spotify and from Spotify to YouTube Music. Songs are only added, never removed. After this it runs daily.",
                     Modifier.padding(top = 8.dp), color = muted, fontSize = 14.sp)
             }
             if (s.missing.isNotEmpty()) item {
-                Text("${s.missing.size} not found", fontFamily = Display, fontSize = 22.sp)
+                Text("${s.missing.size} not found on Spotify", fontFamily = Display, fontSize = 22.sp)
                 Text("No confident match. Tap one to search Spotify yourself.", color = muted)
             }
             items(s.missing, key = { it.id }) { t ->
                 Column(Modifier.fillMaxWidth().clickable { ctx.web("https://open.spotify.com/search/" + Uri.encode(Match.queries(t).firstOrNull() ?: t.title)) }) {
+                    Text(t.title, fontWeight = FontWeight.Medium)
+                    Text(t.artists, color = muted, fontSize = 14.sp)
+                }
+            }
+            if (s.lost.isNotEmpty()) item {
+                Text("${s.lost.size} not found on YouTube Music", fontFamily = Display, fontSize = 22.sp)
+                Text("No confident match. Tap one to search YouTube Music yourself.", color = muted)
+            }
+            items(s.lost, key = { it.id }) { t ->
+                Column(Modifier.fillMaxWidth().clickable { ctx.web("$YTM/search?q=" + Uri.encode(Match.queries(t).firstOrNull() ?: t.title)) }) {
                     Text(t.title, fontWeight = FontWeight.Medium)
                     Text(t.artists, color = muted, fontSize = 14.sp)
                 }

@@ -76,10 +76,10 @@ object Library {
         CookieManager.getInstance().run { removeAllCookies { flush(); done() } }
     }
 
-    /** [copyOnly] skips reading YouTube Music and goes straight to Spotify. */
-    fun syncNow(c: Context, copyOnly: Boolean = false) {
+    /** [spotify] also syncs with Spotify, even if the daily sync isn't switched on yet. */
+    fun syncNow(c: Context, spotify: Boolean = false) {
         WorkManager.getInstance(c).enqueueUniqueWork("now", ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<SyncWorker>()
-            .setInputData(workDataOf("copyOnly" to copyOnly)).build())
+            .setInputData(workDataOf("spotify" to spotify)).build())
     }
 
     @Synchronized
@@ -119,19 +119,22 @@ object Library {
 
 class SyncWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        val copyOnly = inputData.getBoolean("copyOnly", false)
-        val read = if (copyOnly || !Library.signedIn()) Result.success() else readYouTube()
-        if (read == Result.success() && (if (copyOnly) Spotify.connected else Spotify.auto)) copyToSpotify(copyOnly) else read
+        // A run Android cut short continues as a normal one, so it doesn't repeat every failed search
+        val byHand = inputData.getBoolean("spotify", false) && runAttemptCount == 0
+        val read = if (!Library.signedIn()) Result.success() else readYouTube()
+        if (read == Result.success() && (if (byHand) Spotify.connected else Spotify.auto)) syncSpotify(byHand) else read
     }
 
-    private suspend fun copyToSpotify(byHand: Boolean): Result {
+    private fun youTube() = CookieManager.getInstance().let { jar -> YtClient({ jar.getCookie(YTM) }, { jar.setCookie(YTM, it) }) }
+
+    private suspend fun syncSpotify(byHand: Boolean): Result {
         fun show(s: String?) { Library.state.value = Library.state.value.copy(progress = s) }
         return try {
             show("Connecting to Spotify")
-            Spotify.copy(Library.state.value.playlists, byHand, ::show)
-            Result.success()
+            val added = Spotify.sync(Library.state.value.playlists, byHand, if (Library.signedIn()) youTube() else null, ::show)
+            if (added) readYouTube() else Result.success()
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
-            Log.w("MusicTransfer", "spotify copy failed", e)
+            Log.w("MusicTransfer", "spotify sync failed", e)
             Result.failure()
         } finally { show(null) }
     }
@@ -141,7 +144,7 @@ class SyncWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
         val jar = CookieManager.getInstance()
         try {
             show("Reading your library")
-            val yt = YtClient({ jar.getCookie(YTM) }, { jar.setCookie(YTM, it) })
+            val yt = youTube()
             val lists = listOf(Playlist("VLLM", "Liked songs", "", true, emptyList())) + yt.library()
             val old = Library.state.value.playlists
             val problems = mutableListOf<String>()

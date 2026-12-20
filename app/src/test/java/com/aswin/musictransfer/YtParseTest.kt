@@ -29,6 +29,13 @@ class YtParseTest {
         assertEquals("https://lh3.googleusercontent.com/a=w320-h320-l90-rj", t.single().art)
     }
 
+    @Test fun songSearchFindsSpotifySong() {
+        val found = YtParse.songs(json("s1"))
+        assertEquals(Candidate("0LuignGmX_0", "Somewhere Only We Know", listOf("Keane"), 238), found.first())
+        assertEquals("0LuignGmX_0", Match.best(Track("spotify:track:1", "Somewhere Only We Know", "Keane", "", 237), found)!!.uri)
+        assertNull(Match.best(Track("spotify:track:2", "Somewhere Only We Know", "Lily Allen", "", 207), found))
+    }
+
     @Test fun libraryGrid() {
         fun item(id: String) = """{"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"$id"}]},"navigationEndpoint":{"browseEndpoint":{"browseId":"$id"}}}}"""
         val root = JSONObject("""{"gridRenderer":{"items":[${listOf("VLLM", "VLSE", "VLPLmine", "MPREalbum").joinToString(",") { item(it) }}],

@@ -79,6 +79,17 @@ object YtParse {
         .flatMap { (it as JSONArray).objects() }.maxByOrNull { it.optInt("width") }?.optString("url").orEmpty()
         .replace(Regex("=w\\d+-h\\d+"), "=w320-h320")
 
+    /** Results of a songs-only search. The second column reads "Artist & Artist • Album • 3:45". */
+    fun songs(root: JSONObject): List<Candidate> = find(find(root, "musicShelfRenderer").firstOrNull(), "musicResponsiveListItemRenderer").mapNotNull { n ->
+        val row = n as JSONObject
+        val cols = row.optJSONArray("flexColumns")?.objects().orEmpty()
+            .map { it.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text") }
+        val id = row.optJSONObject("playlistItemData")?.optString("videoId").orEmpty()
+        val parts = text(cols.getOrNull(1)).split(" • ")
+        if (id.isBlank() || parts.isEmpty()) null
+        else Candidate(id, text(cols.getOrNull(0)), parts[0].split(", ", " & "), seconds(parts.last()))
+    }
+
     fun seconds(t: String): Int = t.split(":").fold(0) { acc, p -> acc * 60 + (p.trim().toIntOrNull() ?: return 0) }
 
     /** "500 tracks" in the page header, used to notice a truncated read. */
@@ -124,14 +135,17 @@ class YtClient(private val cookies: () -> String?, private val saveCookie: (Stri
     private val version = "1." + SimpleDateFormat("yyyyMMdd", Locale.US)
         .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date()) + ".01.00"
 
-    private fun browse(query: String = "", fill: JSONObject.() -> Unit): JSONObject {
+    private fun browse(query: String = "", fill: JSONObject.() -> Unit) =
+        post("browse", query, fill).also { if (!YtParse.loggedIn(it)) throw SignedOut() }
+
+    private fun post(endpoint: String, query: String = "", fill: JSONObject.() -> Unit): JSONObject {
         val cookie = cookies() ?: throw SignedOut()
         val sid = cookieValue(cookie, "SAPISID") ?: cookieValue(cookie, "__Secure-3PAPISID") ?: throw SignedOut()
         val now = System.currentTimeMillis() / 1000
         val body = JSONObject().put("context", JSONObject().put("client", JSONObject()
             .put("clientName", "WEB_REMIX").put("clientVersion", version).put("hl", "en").put("gl", "IN")))
         body.fill()
-        val c = URL("$YTM/youtubei/v1/browse?alt=json$query").openConnection() as HttpURLConnection
+        val c = URL("$YTM/youtubei/v1/$endpoint?alt=json$query").openConnection() as HttpURLConnection
         try {
             c.connectTimeout = 20_000; c.readTimeout = 30_000
             c.requestMethod = "POST"; c.doOutput = true
@@ -149,7 +163,6 @@ class YtClient(private val cookies: () -> String?, private val saveCookie: (Stri
             // Google rotates session cookies; keep the new ones or the login dies early
             c.headerFields.filterKeys { it.equals("Set-Cookie", true) }.values.flatten().forEach(saveCookie)
             return JSONObject(c.inputStream.bufferedReader().use { it.readText() })
-                .also { if (!YtParse.loggedIn(it)) throw SignedOut() }
         } finally { c.disconnect() }
     }
 
@@ -172,6 +185,26 @@ class YtClient(private val cookies: () -> String?, private val saveCookie: (Stri
         val claimed = YtParse.expectedCount(pages[0])
         if (tracks.isEmpty() && (claimed ?: 0) > 0) throw IOException("Could not read \"${p.title}\"")
         return p.copy(own = p.own || YtParse.isOwn(pages[0]), tracks = tracks) to claimed
+    }
+
+    fun search(q: String): List<Candidate> =
+        YtParse.songs(post("search") { put("query", q).put("params", "EgWKAQIIAWoMEA4QChADEAQQCRAF") }) // songs only
+
+    fun like(videoId: String) { post("like/like") { put("target", JSONObject().put("videoId", videoId)) } }
+
+    /** Returns the library id, "VL" included. */
+    fun create(title: String): String {
+        val r = post("playlist/create") { put("title", title.replace(Regex("[<>]"), "")).put("description", "Copied from Spotify").put("privacyStatus", "PRIVATE") }
+        return "VL" + r.optString("playlistId").ifBlank { throw IOException("YouTube Music did not create \"$title\"") }
+    }
+
+    fun add(playlistId: String, videoIds: List<String>) {
+        val r = post("browse/edit_playlist") {
+            put("playlistId", playlistId.removePrefix("VL")).put("actions", JSONArray(videoIds.map {
+                JSONObject().put("action", "ACTION_ADD_VIDEO").put("addedVideoId", it).put("dedupeOption", "DEDUPE_OPTION_SKIP")
+            }))
+        }
+        if (r.optString("status") != "STATUS_SUCCEEDED") throw IOException("YouTube Music refused to add songs to a playlist")
     }
 
     companion object {
