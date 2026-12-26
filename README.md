@@ -2,10 +2,10 @@
 
 An Android app that backs up your YouTube Music library and keeps it in sync with Spotify.
 
-- **Backup:** saves your liked songs and playlists on the phone, and keeps a record of songs that later disappear.
-- **Two-way sync:** likes and playlists added on one service are added to the other, once a day or when you ask.
-- **Only ever adds:** deleting a song on one side doesn't delete it on the other, and it isn't put back.
-- **Careful matching:** a live version, remix or cover isn't treated as the same song. Uncertain matches go on a list for you to review.
+- Backup: saves your liked songs and playlists on the phone, and keeps a record of songs that later disappear.
+- Two-way sync: likes and playlists added on one service are added to the other, once a day or when you ask.
+- Only ever adds: deleting a song on one side doesn't delete it on the other, and it isn't put back.
+- Careful matching: a live version, remix or cover isn't treated as the same song. Uncertain matches go on a list for you to review.
 
 ## Set up
 
